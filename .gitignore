@@ -1,0 +1,14 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.tmp
+*.log
+data/raw/clones/
+data/raw/tmp/
+data/processed/tmp/
