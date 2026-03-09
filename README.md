@@ -10,7 +10,9 @@ Small reproducible pipeline to collect a high-quality set of Python repositories
 │   ├── processed/
 │   └── raw/
 ├── scripts/
-│   └── auto_collect_repos.py
+│   ├── auto_collect_repos.py
+│   ├── extract_function_dataset.py
+│   └── repo_pipeline_utils.py
 ├── .env.example
 ├── .gitignore
 ├── README.md
@@ -66,9 +68,49 @@ Debug mode (disables threshold filtering):
 python scripts/auto_collect_repos.py --n 50 --keep-all
 ```
 
+## Build the function dataset
+
+After you have `data/raw/repos.csv`, run the second stage to clone each accepted repo at its recorded `snapshot_sha`, parse Python files with AST, and write a function-level dataset.
+
+Small test run:
+
+```bash
+python scripts/extract_function_dataset.py \
+  --repos-csv data/raw/repos.csv \
+  --out data/processed/functions.csv \
+  --limit-repos 5 \
+  --include-source true \
+  --strip-comments true \
+  --strip-docstrings true
+```
+
+Larger run:
+
+```bash
+python scripts/extract_function_dataset.py \
+  --repos-csv data/raw/repos.csv \
+  --out data/processed/functions.csv \
+  --clone-dir data/raw/clones \
+  --keep-clones false \
+  --include-source true \
+  --strip-comments true \
+  --strip-docstrings true \
+  --long-function-loc 50 \
+  --many-params-threshold 5
+```
+
+The processed dataset includes one row per function with:
+
+- repo identifiers and snapshot metadata
+- file path, function name, qualified name, and source text
+- AST-derived features such as parameter counts, function LOC, body LOC, decorator count, and docstring presence
+- simple heuristic labels for `long_function` and `many_parameters`
+- optional cleaned `function_source` text with comments and docstrings stripped before writing CSV
+
 ## Notes
 
 - `--n` is the number of **search candidates**, not guaranteed final rows.
 - Strict thresholds often require a larger `--n` to end up with 50–200 accepted repos.
 - If `--do-clone true` and cloning fails for a repo, that repo is skipped.
 - Output CSV includes metadata, language stats (`python_bytes`, `python_pct`), reproducibility snapshot (`snapshot_sha`), and clone-derived stats when enabled.
+- The second-stage extractor uses `snapshot_sha` so the function dataset stays tied to the repo snapshot recorded in `repos.csv`.

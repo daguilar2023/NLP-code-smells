@@ -4,18 +4,21 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import csv
 import os
-import shutil
-import subprocess
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import requests
 from dotenv import load_dotenv
+from repo_pipeline_utils import (
+    CloneStats,
+    analyze_python_tree,
+    cleanup_repo_dir,
+    materialize_repo,
+    str2bool,
+)
 
 GITHUB_API = "https://api.github.com"
 
@@ -42,41 +45,6 @@ CSV_FIELDS = [
     "functions",
     "avg_func_loc",
 ]
-
-EXCLUDED_DIRS = {
-    ".git",
-    ".venv",
-    "venv",
-    "env",
-    "__pycache__",
-    "build",
-    "dist",
-    "site-packages",
-    "node_modules",
-    ".tox",
-    ".eggs",
-    ".mypy_cache",
-    ".pytest_cache",
-}
-
-
-@dataclass
-class CloneStats:
-    py_files: int
-    functions: int
-    avg_func_loc: float
-
-
-def str2bool(value: str | bool) -> bool:
-    if isinstance(value, bool):
-        return value
-    value = value.strip().lower()
-    if value in {"1", "true", "t", "yes", "y"}:
-        return True
-    if value in {"0", "false", "f", "no", "n"}:
-        return False
-    raise argparse.ArgumentTypeError(f"Cannot parse boolean value: {value}")
-
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -316,76 +284,30 @@ def fetch_snapshot_sha(
     return str(branch_data.get("commit", {}).get("sha", "") or "")
 
 
-def is_excluded_dir(name: str) -> bool:
-    return name in EXCLUDED_DIRS
-
-
-def analyze_python_tree(repo_dir: Path) -> CloneStats:
-    py_files = 0
-    function_count = 0
-    function_locs: list[int] = []
-
-    for root, dirnames, filenames in os.walk(repo_dir):
-        dirnames[:] = [d for d in dirnames if not is_excluded_dir(d)]
-        for filename in filenames:
-            if not filename.endswith(".py"):
-                continue
-
-            py_files += 1
-            file_path = Path(root) / filename
-            try:
-                source = file_path.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-
-            try:
-                tree = ast.parse(source)
-            except SyntaxError:
-                continue
-
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    function_count += 1
-                    start = getattr(node, "lineno", None)
-                    end = getattr(node, "end_lineno", None)
-                    if start is not None:
-                        if end is None:
-                            end = start
-                        function_locs.append(max(1, int(end) - int(start) + 1))
-
-    avg_func_loc = (sum(function_locs) / len(function_locs)) if function_locs else 0.0
-    return CloneStats(py_files=py_files, functions=function_count, avg_func_loc=round(avg_func_loc, 2))
-
-
 def clone_and_analyze_repo(
     clone_url: str,
     full_name: str,
     default_branch: str,
+    snapshot_sha: str,
     out_clone_dir: Path,
     keep_clones: bool,
 ) -> CloneStats | None:
-    repo_dir = out_clone_dir / full_name.replace("/", "__")
-    if repo_dir.exists():
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-    clone_cmd = ["git", "clone", "--depth", "1", "--single-branch"]
-    if default_branch:
-        clone_cmd.extend(["--branch", default_branch])
-    clone_cmd.extend([clone_url, str(repo_dir)])
-
-    result = subprocess.run(clone_cmd, capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        stderr = result.stderr.strip().splitlines()
-        message = stderr[-1] if stderr else "unknown git clone error"
-        print(f"  [clone] failed: {message}")
-        shutil.rmtree(repo_dir, ignore_errors=True)
+    repo_dir = materialize_repo(
+        clone_url=clone_url,
+        full_name=full_name,
+        default_branch=default_branch,
+        out_clone_dir=out_clone_dir,
+        snapshot_sha=snapshot_sha,
+        shallow=True,
+    )
+    if repo_dir is None:
         return None
 
     try:
         stats = analyze_python_tree(repo_dir)
     finally:
         if not keep_clones:
-            shutil.rmtree(repo_dir, ignore_errors=True)
+            cleanup_repo_dir(repo_dir)
     return stats
 
 
@@ -504,6 +426,7 @@ def main() -> int:
                 clone_url=clone_url,
                 full_name=full_name,
                 default_branch=default_branch,
+                snapshot_sha=snapshot_sha,
                 out_clone_dir=out_clone_dir,
                 keep_clones=args.keep_clones,
             )
